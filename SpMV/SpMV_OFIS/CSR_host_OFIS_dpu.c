@@ -16,7 +16,7 @@
 #include <sys/time.h>
 #include <pthread.h>
 #include <sched.h>
-// #include <omp.h>
+#include <omp.h>
 
 #ifndef DPU_BINARY
 #define DPU_BINARY "./bin/spmv_2D_dpu"
@@ -327,11 +327,9 @@ int main(int argc, char** argv){
     uint32_t nr_thread = atoi(argv[3]);
 
     char path[50] = "../dataset/";
-    char type[50] = ".txt";
 
     char filename[256];
     strcat(path, argv[4]);
-    strcat(path, type);
     strcpy(filename, path);
  
     // uint32_t nr_horiz_part = nr_dpus / nr_vert_part;
@@ -339,30 +337,25 @@ int main(int argc, char** argv){
 
     Timer timer;
 
-    // Load sparse matrix in CSR format
-    // init_timer(&timer, 0);
-    // struct COO_format* coo_m = get_COO_matrix_rev(filename);
-    // uint32_t bool_test = sort_COO(coo_m); // too slow to sort
-    // struct CSR_2D_format* csr_m = COO_to_CSR_2D(coo_m, nr_horiz_part, nr_vert_part, &scale_factor);
-    // start_timer(&timer, 0);
+    struct CSR_2D_format* csr_m;
+
     uint32_t nr_horiz_part = atoi(argv[2]);
     uint32_t nr_vert_part = nr_horiz_part;
-    struct CSR_2D_format* csr_m = load_dcsr_matrix(filename);
 
+    csr_m = load_csr(filename);
     if(csr_m == NULL){
-        printf("data exceed MRAM\n");
+        printf("failed to load matrix\n");
         exit(1);
     }
 
-    // printf("nr_parts: %d\n", csr_m->nr_part);
-    // free_COO(coo_m);
-    // end_timer(&timer, 0);
-
-    // printf("Convert to CSR: %lf\n", timer.time[0]);
-
+    init_timer(&timer, 0);
+    start_timer(&timer, 0);
+    partition_CSR_ES(csr_m, nr_horiz_part, nr_vert_part);
+    end_timer(&timer, 0);
+    printf("Partition time: %.6f s\n", timer.time[0]);    
 
     printf("File name: %s\n", filename);
-
+    
     for(int i = 1; i < 6; ++i){
         init_timer(&timer, i);
     }
@@ -492,7 +485,6 @@ int main(int argc, char** argv){
     }
 
     end_timer(&timer, 4);
-    printf("dpu(%d, %d):\t %u\n", nr_dpus, nr_vert_part, csr_m->nnz);
 
     val_dt* host_vec = (val_dt*)calloc(rows_pad, sizeof(val_dt));
 
@@ -524,26 +516,18 @@ int main(int argc, char** argv){
     if(result) printf("Result:\t\t \033[34mCorrect\033[0m\n");
     else printf("Result:\t\t \033[31mIncorrect\033[0m\n");
     free(host_vec);
-
-    // printf("Data prepare:\t %lf\n", timer.time[1]);
-    // printf("Alloc & Load:\t %lf\n", timer.time[2]);
-    // printf("DPU Exec:\t %lf\n", timer.time[3]);
-    // printf("Merge results:\t %lf\n", timer.time[4]);
-    // printf("Total_time:\t %lf\n", tot_time);
-    // printf("Host(CPU):\t %lf\n", timer.time[5]);
     printf("--------------------------------------\n");
     
     double tot_time = 0;
     tot_time = timer.time[3] + timer.time[4];
 
 
-    char result_filename[50];
-    if (nr_horiz_part == 256)
-        strcpy(result_filename, "./results/OFIS_dpu256.csv");
-    else if (nr_horiz_part == 512)
-        strcpy(result_filename, "./results/OFIS_dpu512.csv");
+    char result_filename[50], result_filename_e2e[50];
+    snprintf(result_filename, sizeof(result_filename), "./results/OFIS_dpu%u.csv", nr_horiz_part);
+    snprintf(result_filename_e2e, sizeof(result_filename_e2e), "./results/OFIS_dpu%u_e2e.csv", nr_horiz_part);
 
     FILE* fp2 = fopen(result_filename, "a");
+    FILE* fp3 = fopen(result_filename_e2e, "a");
 
     double avg_exec_time = 0;
     double max_exec_time = -1;
@@ -574,12 +558,28 @@ int main(int argc, char** argv){
     avg_send_time /= nr_thread;
     avg_retr_time /= nr_thread;
 
+    /*
+    Timer info
+    0: Partitioning Time
+    1: Data Preparation Time
+    2: DPU Alloc & Load Time
+    3: DPU Execution Time
+    4: Merge Time
+    5: Host Execution Time
+    */
+
     // file print
-    if(fp2 == NULL) exit(1);
+    if(fp2 == NULL || fp3 == NULL) exit(1);
     // nr_dpus | merge_time | avg_send | avg_retrieve | avg_exec | DPU_EXEC | Total
     fprintf(fp2, "%d, %f, %f, %f, %f, %f, %f\n", nr_dpus, timer.time[4], avg_send_time, avg_retr_time, avg_exec_time, timer.time[3], tot_time);
-    fclose(fp2);
     
+    tot_time = timer.time[0] + timer.time[1] + timer.time[2] + timer.time[3] + timer.time[4];
+    // nr_dpus | partition_time | DPU_EXEC | timer.time[4] | E2E time
+    fprintf(fp3, "%d, %f, %f, %f, %f\n", nr_dpus, timer.time[0], timer.time[3], timer.time[4], tot_time);
+
+    fclose(fp2);
+    fclose(fp3);
+
     // Deallocation
     pthread_mutex_destroy(&result_mutex);
     pthread_mutex_destroy(&p_count_mutex);

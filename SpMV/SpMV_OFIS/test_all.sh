@@ -7,3 +7,4 @@ num_iter=$1
 ./OFIS_rank256.sh $num_iter
 ./OFIS_ig256.sh $num_iter
 ./OFIS_dpu256.sh $num_iter
+./CPU_pthread.sh $num_iter
